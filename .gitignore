@@ -1,0 +1,8 @@
+build-static/
+build-test/
+kindle-apple2-static
+keyboard_preview
+*.o
+*.pgm
+*.png
+.DS_Store
