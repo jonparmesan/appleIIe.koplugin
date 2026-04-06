@@ -6,3 +6,4 @@ keyboard_preview
 *.pgm
 *.png
 .DS_Store
+.worktrees
