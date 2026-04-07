@@ -260,27 +260,19 @@ kindle_fb_detect_keyboard_top(void)
 	return kb_top;
 }
 
-/*
- * 4x4 ordered Bayer dither matrix, scaled to 0-255.
- * Produces stable spatial patterns that work well on e-ink
- * (no temporal shimmer like Floyd-Steinberg would cause).
- */
-static const uint8_t bayer4[4][4] = {
-	{   0, 128,  32, 160 },
-	{ 192,  64, 224,  96 },
-	{  48, 176,  16, 144 },
-	{ 240, 112, 208,  80 },
-};
-
 void
 kindle_fb_render_pixels(const uint32_t *pixels)
 {
 	/*
 	 * Render the MII color pixel buffer (560x384, 2x Apple II res)
-	 * to the Kindle framebuffer with grayscale dithering.
+	 * to the Kindle framebuffer as direct grayscale.
 	 *
 	 * We sample every other pixel/line (280x192 effective) since
 	 * the MII buffer is 2x and matches the Apple II's true resolution.
+	 *
+	 * Kindle e-ink supports native 8-bit grayscale (~16 perceivable
+	 * levels), so RGBA is converted to BT.601 luminance and written
+	 * directly — no dithering needed.
 	 */
 	for (int line = 0; line < 192; line++) {
 		/* Screen Y range for this Apple II line */
@@ -294,15 +286,10 @@ kindle_fb_render_pixels(const uint32_t *pixels)
 			uint8_t g = (rgba >> 8) & 0xFF;
 			uint8_t b = (rgba >> 16) & 0xFF;
 
-			/* BT.601 luminance (integer approximation) */
-			uint8_t luma = (54 * r + 183 * g + 19 * b) >> 8;
-
-			/* Ordered dither: offset luminance by Bayer threshold,
-			 * then quantize to 4-bit (16 gray levels) */
-			int dithered = luma + ((int)bayer4[line & 3][col & 3] - 128) / 4;
-			if (dithered < 0) dithered = 0;
-			if (dithered > 255) dithered = 255;
-			uint8_t gray = dithered & 0xF0;
+			/* BT.601 luminance — write directly to framebuffer.
+			 * Kindle e-ink supports native 8-bit grayscale (~16
+			 * perceivable levels), so no dithering needed. */
+			uint8_t gray = (54 * r + 183 * g + 19 * b) >> 8;
 
 			/* Screen X range for this Apple II pixel */
 			int sx_start = game_x + col * game_w / 280;

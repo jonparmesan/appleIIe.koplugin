@@ -10,6 +10,7 @@
 #define TOUCH_NO       3
 #define TOUCH_KEYBOARD 4  /* keyboard button tapped, get key via kindle_touch_get_last_key() */
 #define TOUCH_MENU     5  /* menu button tapped */
+#define TOUCH_DISK     6  /* disk change button tapped */
 
 /* Initialize touch input — auto-detect touchscreen device.
  * fb_xres, fb_yres: screen resolution for coordinate mapping.

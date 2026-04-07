@@ -11,6 +11,7 @@
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <dirent.h>
 #include <sys/time.h>
 
 #include "mii.h"
@@ -39,6 +40,49 @@ crashhandler(int sig)
 	fprintf(stderr, "kindle-apple2: CRASH signal %d, frame %d\n", sig, g_frame_count);
 	fflush(stderr);
 	_exit(1);
+}
+
+/* Disk image scanning for the DISK button */
+#define MAX_DISKS 64
+static char *disk_paths[MAX_DISKS];
+static int disk_count = 0;
+static int current_disk_idx = 0;
+
+static int
+has_disk_ext(const char *name)
+{
+	const char *dot = strrchr(name, '.');
+	if (!dot) return 0;
+	dot++;
+	return strcasecmp(dot, "dsk") == 0 ||
+	       strcasecmp(dot, "do") == 0 ||
+	       strcasecmp(dot, "po") == 0 ||
+	       strcasecmp(dot, "nib") == 0 ||
+	       strcasecmp(dot, "woz") == 0;
+}
+
+static void
+scan_disks(const char *dir)
+{
+	DIR *d = opendir(dir);
+	if (!d) return;
+	struct dirent *ent;
+	while ((ent = readdir(d)) != NULL && disk_count < MAX_DISKS) {
+		if (ent->d_name[0] == '.') continue;
+		if (!has_disk_ext(ent->d_name)) continue;
+		char path[512];
+		snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
+		disk_paths[disk_count++] = strdup(path);
+	}
+	closedir(d);
+	/* Sort alphabetically */
+	for (int i = 0; i < disk_count - 1; i++)
+		for (int j = i + 1; j < disk_count; j++)
+			if (strcmp(disk_paths[i], disk_paths[j]) > 0) {
+				char *tmp = disk_paths[i];
+				disk_paths[i] = disk_paths[j];
+				disk_paths[j] = tmp;
+			}
 }
 
 static int
@@ -154,6 +198,28 @@ main(int argc, const char *argv[])
 	/* Initialize virtual keyboard (game pad + QWERTY) */
 	kindle_keyboard_init(kindle_fb_get_xres(), kindle_fb_get_yres());
 
+	/* Scan disks directory for disk switching */
+	{
+		/* Derive disks dir from the disk1 path's parent */
+		char disks_dir[512];
+		strncpy(disks_dir, disk1_path, sizeof(disks_dir) - 1);
+		disks_dir[sizeof(disks_dir) - 1] = '\0';
+		char *slash = strrchr(disks_dir, '/');
+		if (slash) *slash = '\0';
+		else strcpy(disks_dir, "/mnt/us/extensions/Apple2/disks");
+		scan_disks(disks_dir);
+
+		/* Find current disk in the list */
+		for (int i = 0; i < disk_count; i++) {
+			if (strcmp(disk_paths[i], disk1_path) == 0) {
+				current_disk_idx = i;
+				break;
+			}
+		}
+		fprintf(stderr, "kindle-apple2: %d disks found, current=%d\n",
+			disk_count, current_disk_idx);
+	}
+
 	fprintf(stderr, "kindle-apple2: running (mode=%s)\n",
 		force_mono ? "mono" : "dithered");
 
@@ -161,6 +227,7 @@ main(int argc, const char *argv[])
 	int last_update_ms = 0;
 	int update_interval_ms = 150; /* ~6-7 fps for e-ink */
 	uint32_t last_frame_seed = 0; /* track video changes */
+	int unpress_countdown = 0;    /* frames until pressed key clears */
 
 	while (running && mii.state == MII_RUNNING) {
 		/* Check for touch input (keyboard buttons, exit) */
@@ -169,10 +236,23 @@ main(int argc, const char *argv[])
 			running = 0;
 			break;
 		}
+		if (touch == TOUCH_DISK && disk_count > 1) {
+			/* Cycle to next disk image */
+			current_disk_idx = (current_disk_idx + 1) % disk_count;
+			const char *new_disk = disk_paths[current_disk_idx];
+			fprintf(stderr, "kindle-apple2: switching to disk %d: %s\n",
+				current_disk_idx, new_disk);
+			mii_slot_command(&mii, 6,
+				MII_SLOT_DRIVE_LOAD + 0, (void *)new_disk);
+			mii_reset(&mii, true);
+		}
 		if (touch == TOUCH_KEYBOARD) {
 			int key = kindle_touch_get_last_key();
-			if (key > 0)
+			if (key > 0) {
 				mii_keypress(&mii, key);
+				/* Key was pressed — schedule visual unpress after 2 frames */
+				unpress_countdown = 2;
+			}
 		}
 
 		/* Check for stdin keyboard input (kterm, if available) */
@@ -191,24 +271,30 @@ main(int argc, const char *argv[])
 		/* Render to e-ink at limited framerate */
 		int now = getmsec();
 		if (now - last_update_ms >= update_interval_ms) {
-			/* Skip rendering if video hasn't changed */
-			if (mii.video.frame_seed == last_frame_seed) {
+			int frame_changed = (mii.video.frame_seed != last_frame_seed);
+			int kb_dirty = kindle_keyboard_is_dirty();
+
+			/* Render if game frame changed OR keyboard needs redraw */
+			if (!frame_changed && !kb_dirty) {
 				usleep(1000);
 				continue;
 			}
-			last_frame_seed = mii.video.frame_seed;
+
 			last_update_ms = now;
 
-			if (force_mono) {
-				/* Monochrome path: read VRAM directly (original behavior) */
-				uint16_t base = mii.video.base_addr;
-				if (base != 0x2000 && base != 0x4000)
-					base = 0x2000;
-				const uint8_t *vram = mii.bank[0].mem;
-				kindle_fb_render_hires(vram, base);
-			} else {
-				/* Dithered path: read from MII's color pixel buffer */
-				kindle_fb_render_pixels(mii.video.pixels);
+			/* Render game frame only if it actually changed */
+			if (frame_changed) {
+				last_frame_seed = mii.video.frame_seed;
+
+				if (force_mono) {
+					uint16_t base = mii.video.base_addr;
+					if (base != 0x2000 && base != 0x4000)
+						base = 0x2000;
+					const uint8_t *vram = mii.bank[0].mem;
+					kindle_fb_render_hires(vram, base);
+				} else {
+					kindle_fb_render_pixels(mii.video.pixels);
+				}
 			}
 
 			/* Draw virtual keyboard below game area */
@@ -216,6 +302,13 @@ main(int argc, const char *argv[])
 
 			/* Trigger e-ink update */
 			kindle_fb_update();
+
+			/* Count down to clear pressed-key highlight */
+			if (unpress_countdown > 0) {
+				unpress_countdown--;
+				if (unpress_countdown == 0)
+					kindle_keyboard_clear_pressed();
+			}
 
 			g_frame_count++;
 

@@ -18,18 +18,6 @@
 
 static uint8_t fb[FB_H][FB_W];
 
-/*
- * Bayer 4x4 ordered dither matrix (same as the HTML reference).
- * Threshold values 0-15, scaled to compare against 0-255 input.
- * Simulates the Kindle's 1-bit e-ink display.
- */
-static const uint8_t bayer4x4[4][4] = {
-	{  0,  8,  2, 10 },
-	{ 12,  4, 14,  6 },
-	{  3, 11,  1,  9 },
-	{ 15,  7, 13,  5 },
-};
-
 /* --- Stub implementations of kindle_fb functions --- */
 
 void kindle_fb_rect(int x, int y, int w, int h, uint8_t color)
@@ -40,12 +28,8 @@ void kindle_fb_rect(int x, int y, int w, int h, uint8_t color)
 		for (int dx = 0; dx < w; dx++) {
 			int px = x + dx;
 			if (px < 0 || px >= FB_W) continue;
-			/* Ordered dither to 16 gray levels (matches Kindle e-ink).
-			 * Add Bayer offset, then quantize to 4-bit. */
-			int dithered = color + (int)(bayer4x4[py & 3][px & 3]) * 17 / 15 - 8;
-			if (dithered < 0) dithered = 0;
-			if (dithered > 255) dithered = 255;
-			fb[py][px] = (uint8_t)(dithered & 0xF0);
+			/* Direct grayscale — matches Kindle's native 8-bit fb */
+			fb[py][px] = color;
 		}
 	}
 }
@@ -110,14 +94,43 @@ int main(void)
 
 	/* Switch to gamepad */
 	kindle_keyboard_toggle();
-	/* Clear keyboard area for redraw */
 	kindle_keyboard_draw();
 	write_pgm("/tmp/kb_gamepad.pgm", 0, FB_H);
+
+	/* Demo pressed key in gamepad: press SPACE (large button, left side) */
+	kindle_keyboard_clear_pressed();
+	{
+		/* SPACE button center: x~220 (left action zone), y~838 (below number strip) */
+		int sp_x = 220;
+		int sp_y = 838;
+		int key = kindle_keyboard_touch(sp_x, sp_y);
+		printf("Gamepad press at (%d,%d) -> key=%d (expected SPACE=%d)\n",
+			sp_x, sp_y, key, 0x20);
+	}
+	kindle_keyboard_draw();
+	write_pgm("/tmp/kb_gamepad_pressed.pgm", 0, FB_H);
 
 	/* Also write just the keyboard area for quick review */
 	write_pgm("/tmp/kb_qwerty_only.pgm", GAME_H, FB_H);
 
+	/* Demo pressed key: simulate pressing 'A' in QWERTY mode */
+	while (kindle_keyboard_get_layout() != KEYBOARD_QWERTY)
+		kindle_keyboard_toggle();
+	/* Touch the center of the 'A' key area (row 2, first letter key) */
+	{
+		int sx, sy, sw, sh;
+		kindle_keyboard_get_screen_rect(&sx, &sy, &sw, &sh);
+		/* Simulate a touch on 'A' — coordinates from layout:
+		 * Row 2 starts at kwT+kwPad + 2*(keyH+keyG),
+		 * 'A' is after CTRL key. Use approximate center. */
+		int a_x = 140;  /* approx center of 'A' key */
+		int a_y = 860;  /* approx center of row 2 */
+		kindle_keyboard_touch(a_x, a_y);
+	}
+	kindle_keyboard_draw();
+	write_pgm("/tmp/kb_qwerty_pressed.pgm", 0, FB_H);
+
 	printf("\nDone. Open with:\n");
-	printf("  open /tmp/kb_qwerty.pgm /tmp/kb_gamepad.pgm\n");
+	printf("  open /tmp/kb_qwerty.pgm /tmp/kb_gamepad.pgm /tmp/kb_qwerty_pressed.pgm\n");
 	return 0;
 }

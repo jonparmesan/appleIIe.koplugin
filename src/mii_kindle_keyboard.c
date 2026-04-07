@@ -54,6 +54,14 @@ static int current_layout = KEYBOARD_GAMEPAD;
 static int kb_top_y = 0;
 static int kb_dirty = 1;  /* 1 = needs redraw */
 
+/* Pressed-key visual feedback */
+static int pressed_index = -1;   /* button index in current layout, -1 = none */
+static int pressed_layout = -1;  /* which layout the press belongs to */
+
+/* Control buttons (EXIT, DISK) — always visible above keyboard well */
+static struct kb_button ctrl_exit_btn;
+static struct kb_button ctrl_disk_btn;
+
 static int s_xres = 0;
 static int s_yres = 0;
 
@@ -264,6 +272,48 @@ static int is_spacebar(const struct kb_button *btn)
 	       && btn->w > btn->h * 3;
 }
 
+/*
+ * Draw pixel-art arrow glyphs matching the HTML reference.
+ * kx,ky = key top-left. dir: 0=up, 1=down, 2=left, 3=right.
+ */
+static void
+draw_arrow_glyph(int kx, int ky, int dir, uint8_t color)
+{
+	int ax, ay;
+	switch (dir) {
+	case 0: /* UP */
+		ax = kx + 16; ay = ky + 12;
+		kindle_fb_rect(ax + 3, ay + 4, 4, 16, color);
+		kindle_fb_rect(ax + 2, ay + 3, 1, 1, color);
+		kindle_fb_rect(ax + 1, ay + 3, 6, 1, color);
+		kindle_fb_rect(ax + 2, ay + 2, 4, 1, color);
+		kindle_fb_rect(ax + 3, ay + 1, 2, 1, color);
+		break;
+	case 1: /* DOWN */
+		ax = kx + 16; ay = ky + 12;
+		kindle_fb_rect(ax + 3, ay, 4, 16, color);
+		kindle_fb_rect(ax + 2, ay + 16, 1, 1, color);
+		kindle_fb_rect(ax + 1, ay + 16, 6, 1, color);
+		kindle_fb_rect(ax + 2, ay + 17, 4, 1, color);
+		kindle_fb_rect(ax + 3, ay + 18, 2, 1, color);
+		break;
+	case 2: /* LEFT */
+		ax = kx + 14; ay = ky + 15;
+		kindle_fb_rect(ax + 4, ay + 3, 16, 4, color);
+		kindle_fb_rect(ax + 3, ay + 2, 1, 6, color);
+		kindle_fb_rect(ax + 2, ay + 3, 1, 4, color);
+		kindle_fb_rect(ax + 1, ay + 4, 1, 2, color);
+		break;
+	case 3: /* RIGHT */
+		ax = kx + 12; ay = ky + 15;
+		kindle_fb_rect(ax, ay + 3, 16, 4, color);
+		kindle_fb_rect(ax + 16, ay + 2, 1, 6, color);
+		kindle_fb_rect(ax + 17, ay + 3, 1, 4, color);
+		kindle_fb_rect(ax + 18, ay + 4, 1, 2, color);
+		break;
+	}
+}
+
 static void
 draw_button(const struct kb_button *btn, int font_scale)
 {
@@ -272,35 +322,62 @@ draw_button(const struct kb_button *btn, int font_scale)
 	int kw = btn->w;
 	int kh = btn->h;
 
-	/* Key cap body (HTML: D(x,y,w,h,200)) */
-	kindle_fb_rect(kx, ky, kw, kh, 200);
-	/* Top highlight (HTML: D(x,y,w,2,230)) */
-	kindle_fb_rect(kx, ky, kw, 2, 230);
-	/* Left highlight (HTML: D(x,y,2,h,225)) */
-	kindle_fb_rect(kx, ky, 2, kh, 225);
-	/* Bottom shadow (HTML: D(x,y+h-2,w,2,148)) */
-	kindle_fb_rect(kx, ky + kh - 2, kw, 2, 148);
-	/* Right shadow (HTML: D(x+w-2,y,2,h,155)) */
-	kindle_fb_rect(kx + kw - 2, ky, 2, kh, 155);
-	/* Key top face / lighter center (HTML: D(x+3,y+3,w-6,h-6,212)) */
-	kindle_fb_rect(kx + 3, ky + 3, kw - 6, kh - 6, 212);
+	/* Black outline border */
+	kindle_fb_rect(kx - 1, ky - 1, kw + 2, kh + 2, 0x00);
+	/* Key cap base */
+	kindle_fb_rect(kx, ky, kw, kh, 185);
+	/* Top highlight */
+	kindle_fb_rect(kx, ky, kw, 3, 218);
+	/* Left highlight */
+	kindle_fb_rect(kx, ky, 3, kh, 212);
+	/* Bottom shadow */
+	kindle_fb_rect(kx, ky + kh - 3, kw, 3, 140);
+	/* Right shadow */
+	kindle_fb_rect(kx + kw - 3, ky, 3, kh, 145);
+	/* Inner face */
+	kindle_fb_rect(kx + 4, ky + 4, kw - 8, kh - 8, 200);
+	/* Top inner detail line */
+	kindle_fb_rect(kx + 5, ky + 5, kw - 10, 2, 215);
 
-	/* Label: draw arrow glyph for arrow keys, text for everything else */
+	/* Label: pixel-art arrows for arrow keys, text for everything else */
 	int arrow_dir = get_arrow_dir(btn);
 	if (arrow_dir >= 0) {
-		int fx = kx + 3;
-		int fy = ky + 3;
-		int fw = kw - 6;
-		int fh = kh - 6;
-		int arrow_sz = fw < fh ? fw * 2 / 3 : fh * 2 / 3;
-		if (arrow_sz < 12) arrow_sz = 12;
-		draw_arrow(fx + fw / 2, fy + fh / 2, arrow_sz, arrow_dir, COL_TEXT);
+		draw_arrow_glyph(kx, ky, arrow_dir, COL_TEXT);
 	} else if (btn->label && btn->label[0]) {
 		int tw = text_pixel_width(btn->label, font_scale);
 		int th = 7 * font_scale;
-		int tx = kx + (kw - tw) / 2 + font_scale;
+		int tx = kx + (kw - tw) / 2;
 		int ty = ky + (kh - th) / 2;
 		draw_text_color(tx, ty, btn->label, font_scale, COL_TEXT);
+	}
+}
+
+/*
+ * Draw a key in "pressed" state — flat dark background, white text.
+ * Visually reads as "depressed" on e-ink: no 3D bevel, inverted colors.
+ */
+static void
+draw_button_pressed(const struct kb_button *btn, int font_scale)
+{
+	int kx = btn->x;
+	int ky = btn->y;
+	int kw = btn->w;
+	int kh = btn->h;
+
+	/* Black outline + flat dark fill (no bevel = pressed in) */
+	kindle_fb_rect(kx - 1, ky - 1, kw + 2, kh + 2, 0x00);
+	kindle_fb_rect(kx, ky, kw, kh, 80);
+
+	/* Label in white */
+	int arrow_dir = get_arrow_dir(btn);
+	if (arrow_dir >= 0) {
+		draw_arrow_glyph(kx, ky, arrow_dir, 0xFF);
+	} else if (btn->label && btn->label[0]) {
+		int tw = text_pixel_width(btn->label, font_scale);
+		int th = 7 * font_scale;
+		int tx = kx + (kw - tw) / 2;
+		int ty = ky + (kh - th) / 2;
+		draw_text_color(tx, ty, btn->label, font_scale, 0xFF);
 	}
 }
 
@@ -651,13 +728,43 @@ build_gamepad_layout(int xres, int top_y, int bot_y)
 	}
 }
 
+/*
+ * Draw a control button (EXIT, DISK) — 3D embossed style matching HTML drawSimpleBtn.
+ */
+static void
+draw_ctrl_button(const struct kb_button *btn)
+{
+	int x = btn->x, y = btn->y, w = btn->w, h = btn->h;
+
+	/* Black outline */
+	kindle_fb_rect(x - 2, y - 2, w + 4, h + 4, 0x00);
+	/* Recess border */
+	kindle_fb_rect(x - 1, y - 1, w + 2, h + 2, 105);
+	/* Button body */
+	kindle_fb_rect(x, y, w, h, 185);
+	kindle_fb_rect(x, y, w, 3, 218);
+	kindle_fb_rect(x, y, 3, h, 212);
+	kindle_fb_rect(x, y + h - 3, w, 3, 140);
+	kindle_fb_rect(x + w - 3, y, 3, h, 145);
+	kindle_fb_rect(x + 4, y + 4, w - 8, h - 8, 200);
+	kindle_fb_rect(x + 5, y + 5, w - 10, 2, 215);
+
+	/* Label */
+	if (btn->label && btn->label[0]) {
+		int tw = text_pixel_width(btn->label, 2);
+		int tx = x + (w - tw) / 2 + 2;
+		int ty = y + (h - 14) / 2;
+		draw_text_color(tx, ty, btn->label, 2, COL_TEXT);
+	}
+}
+
 static void
 build_qwerty_layout(int kwL, int kwR, int kwT, int kwB)
 {
 	qwerty_count = 0;
 
-	int kwPad = 14;
-	int keyW = 36, keyH = 34, keyG = 4;
+	int kwPad = 12;
+	int keyW = 42, keyH = 42, keyG = 4;
 
 	static char qw_labels[70][2];
 	int li = 0;
@@ -697,8 +804,8 @@ build_qwerty_layout(int kwL, int kwR, int kwT, int kwB)
 	/* ── Row 1: TAB Q W E R T Y U I O P [ ] \ ── */
 	ky += keyH + keyG; kx = kx0;
 	add_button(qwerty_buttons, &qwerty_count,
-	           kx, ky, keyW + 12, keyH, 0x09, "TAB");
-	kx += keyW + 12 + keyG;
+	           kx, ky, keyW + 14, keyH, 0x09, "TAB");
+	kx += keyW + 14 + keyG;
 	{
 		const char *keys = "QWERTYUIOP";
 		for (int i = 0; keys[i]; i++) {
@@ -716,8 +823,8 @@ build_qwerty_layout(int kwL, int kwR, int kwT, int kwB)
 	/* ── Row 2: CTRL A S D F G H J K L ; ' RETURN ── */
 	ky += keyH + keyG; kx = kx0;
 	add_button(qwerty_buttons, &qwerty_count,
-	           kx, ky, keyW + 18, keyH, 0x01, "CTRL");
-	kx += keyW + 18 + keyG;
+	           kx, ky, keyW + 22, keyH, 0x01, "CTRL");
+	kx += keyW + 22 + keyG;
 	{
 		const char *keys = "ASDFGHJKL";
 		for (int i = 0; keys[i]; i++) {
@@ -736,8 +843,8 @@ build_qwerty_layout(int kwL, int kwR, int kwT, int kwB)
 	/* ── Row 3: SHIFT Z X C V B N M , . / SHIFT ── */
 	ky += keyH + keyG; kx = kx0;
 	add_button(qwerty_buttons, &qwerty_count,
-	           kx, ky, keyW + 30, keyH, 0, "SHIFT");
-	kx += keyW + 30 + keyG;
+	           kx, ky, keyW + 34, keyH, 0, "SHIFT");
+	kx += keyW + 34 + keyG;
 	{
 		const char *keys = "ZXCVBNM";
 		for (int i = 0; keys[i]; i++) {
@@ -757,8 +864,8 @@ build_qwerty_layout(int kwL, int kwR, int kwT, int kwB)
 	/* ── Row 4: CAPS ~ OA SPACE CA <- -> DOWN UP ── */
 	ky += keyH + keyG; kx = kx0;
 	add_button(qwerty_buttons, &qwerty_count,
-	           kx, ky, keyW + 12, keyH, 0, "CAPS");
-	kx += keyW + 12 + keyG;
+	           kx, ky, keyW + 14, keyH, 0, "CAPS");
+	kx += keyW + 14 + keyG;
 	CHARKEY(kx, ky, keyW, '~'); kx += keyW + keyG;
 
 	/* Open Apple key (blank, with indicator drawn later) */
@@ -805,15 +912,11 @@ kindle_keyboard_init(int fb_xres, int fb_yres)
 	s_yres = fb_yres;
 
 	/*
-	 * Layout is driven by the HTML reference at 758x1024:
+	 * Layout is driven by the HTML reference (apple2e-2.html) at 758x1024:
 	 *   Monitor:  y=4..540   (front face FL=4..FR=710, side strip 710..754)
 	 *   Drives:   y=544..690
-	 *   Keyboard: y=690..1020
-	 *
-	 * The game screen area = the dark inner border rect (DB_L..DB_R, DB_T..DB_B).
-	 * From the HTML:
-	 *   BF_L=FL+30=34, BF_R=FR-30=680, BF_T=FT+26=30, BF_B=FB-30=510
-	 *   DB_L=BF_L+42=76, DB_R=BF_R-42=638, DB_T=BF_T+38=68, DB_B=BF_B-38=472
+	 *   Controls: EXIT + DISK buttons at y=706
+	 *   Keyboard: y=756..1006 (well, no badge)
 	 */
 	int FL = 4, FR = 710, FT = 4, FB = 540;
 	int SL = 710, SR = 754;
@@ -830,24 +933,45 @@ kindle_keyboard_init(int fb_xres, int fb_yres)
 	monitor_screen_w = DB_R - DB_L;
 	monitor_screen_h = DB_B - DB_T;
 
-	/* Keyboard starts after drive section */
+	/* Keyboard section constants */
 	int DRV_B = FB + 4 + 146;  /* 690 */
-	kb_top_y = DRV_B;
-
-	/* Build qwerty layout using HTML well coordinates */
-	int kwL = FL + 50;       /* 54 */
-	int kwR = FL + 658;      /* 662 */
-	int KB_T = DRV_B;        /* 690 */
 	int KB_B = 1020;
-	int bdY = KB_T + 14;
-	int bdH = 44;
-	int kwT = bdY + bdH + 12;
-	int kwB = KB_B - 38;
+	int kwBorder = 14;
+	int keyW = 42, keyH = 42, keyG = 4, kwPad = 12;
+	int kwL = FL + kwBorder;            /* 18 */
+	int kwR = 754 - kwBorder;           /* 740 */
+	int kwB = KB_B - kwBorder;          /* 1006 */
+	int kwContentH = 5 * keyH + 4 * keyG + 2 * kwPad;  /* 250 */
+	int kwT = kwB - kwContentH;         /* 756 */
+	int kwW = kwR - kwL;
+
+	/* Control buttons (EXIT, DISK) — centered between drives and keyboard well */
+	int btnY = kwT - 50;  /* 706 */
+	int ctrX = kwL + kwW / 2;
+	int pwrBW = 80, pwrBH = 36;
+	int dskBW = 80, dskBH = 36;
+
+	ctrl_exit_btn.x = ctrX - 90;
+	ctrl_exit_btn.y = btnY;
+	ctrl_exit_btn.w = pwrBW;
+	ctrl_exit_btn.h = pwrBH;
+	ctrl_exit_btn.keycode = KBTOUCH_EXIT;
+	ctrl_exit_btn.label = "EXIT";
+
+	ctrl_disk_btn.x = ctrX + 28;
+	ctrl_disk_btn.y = btnY;
+	ctrl_disk_btn.w = dskBW;
+	ctrl_disk_btn.h = dskBH;
+	ctrl_disk_btn.keycode = KBTOUCH_DISK;
+	ctrl_disk_btn.label = "DISK";
+
+	/* Keyboard touch zone starts at control buttons */
+	kb_top_y = btnY - 4;
 
 	build_qwerty_layout(kwL, kwR, kwT, kwB);
 
 	/* Build gamepad layout in same well area */
-	int well_xres = kwR - kwL;
+	int well_xres = kwW;
 	build_gamepad_layout(well_xres, kwT, kwB);
 
 	/* Offset gamepad buttons by well left edge (they were relative to x=0) */
@@ -1043,14 +1167,18 @@ draw_monitor_surround(void)
 	kindle_fb_rect(FL, KB_B - 4, FW + SW, 4, 162);
 	kindle_fb_rect(FR - 3, KB_T, 3, KB_H, 172);
 
-	/* ── "APPLE //E" BADGE ── */
-	int bdY = KB_T + 14;
-	draw_badge(bdY, FL);
+	/* ── CONTROL BUTTONS (EXIT, DISK) ── */
+	draw_ctrl_button(&ctrl_exit_btn);
+	draw_ctrl_button(&ctrl_disk_btn);
 
 	/* ── KEYBOARD WELL ── */
-	int bdH = 44;
-	int kwL = FL + 50, kwR = FL + 658;
-	int kwT = bdY + bdH + 12, kwB = KB_B - 38;
+	int kwBorder = 14;
+	int kwPad_s = 12;
+	int keyH_s = 42, keyG_s = 4;
+	int kwL = FL + kwBorder, kwR = 754 - kwBorder;
+	int kwB = KB_B - kwBorder;
+	int kwContentH = 5 * keyH_s + 4 * keyG_s + 2 * kwPad_s;
+	int kwT = kwB - kwContentH;
 	int kwW = kwR - kwL, kwH = kwB - kwT;
 
 	/* Well recess (dark base visible between keys) */
@@ -1075,50 +1203,39 @@ draw_monitor_surround(void)
 static void
 draw_apple_key_icons(void)
 {
-	/* Find the Open Apple and Closed Apple keys in the qwerty layout.
-	 * Row 4 starts after: CAPS(keyW+12), ~(keyW), OA(keyW), SPACE, CA(keyW), arrows...
-	 * OA is the 3rd button in row 4 (index = total_rows_0_to_3 + 2).
-	 *
-	 * Rather than hard-coding indices, we know:
-	 * - Row 4 buttons are at the end of the array
-	 * - The 3rd-to-last row-4 button before the arrows is OA
-	 * We use coordinate matching: OA and CA are both keyW=36 wide,
-	 * have keycode 0x01 (ctrl), and empty labels.
-	 *
-	 * Actually, we can just compute the positions from the layout constants.
-	 */
 	int FL = 4;
-	int KB_T = 690;
-	int bdY = KB_T + 14;
-	int bdH = 44;
-	int kwL = FL + 50;
-	int kwT = bdY + bdH + 12;
-	int kwPad = 14;
-	int keyW = 36, keyH = 34, keyG = 4;
+	int KB_B = 1020;
+	int kwBorder = 14;
+	int kwPad = 12;
+	int keyW = 42, keyH = 42, keyG = 4;
+	int kwL = FL + kwBorder;
+	int kwR = 754 - kwBorder;
+	int kwB = KB_B - kwBorder;
+	int kwContentH = 5 * keyH + 4 * keyG + 2 * kwPad;
+	int kwT = kwB - kwContentH;
 
 	int kx0 = kwL + kwPad;
 	int ky = kwT + kwPad + 4 * (keyH + keyG);  /* row 4 Y */
 
-	/* OA position: after CAPS(keyW+12+keyG) + ~(keyW+keyG) */
-	int oaKx = kx0 + (keyW + 12 + keyG) + (keyW + keyG);
+	/* OA position: after CAPS(keyW+14+keyG) + ~(keyW+keyG) */
+	int oaKx = kx0 + (keyW + 14 + keyG) + (keyW + keyG);
 
-	/* Open Apple key: green LED square */
-	kindle_fb_rect(oaKx + 14, ky + 12, 8, 8, 120);
-	kindle_fb_rect(oaKx + 14, ky + 12, 8, 1, 0x00);
-	kindle_fb_rect(oaKx + 14, ky + 19, 8, 1, 0x00);
-	kindle_fb_rect(oaKx + 14, ky + 12, 1, 8, 0x00);
-	kindle_fb_rect(oaKx + 21, ky + 12, 1, 8, 0x00);
+	/* Open Apple key: outlined square */
+	kindle_fb_rect(oaKx + 16, ky + 14, 10, 10, 120);
+	kindle_fb_rect(oaKx + 16, ky + 14, 10, 1, 0x00);
+	kindle_fb_rect(oaKx + 16, ky + 23, 10, 1, 0x00);
+	kindle_fb_rect(oaKx + 16, ky + 14, 1, 10, 0x00);
+	kindle_fb_rect(oaKx + 25, ky + 14, 1, 10, 0x00);
 
 	/* CA position: after OA(keyW+keyG) + SPACE + keyG */
-	int kwR = FL + 658;
 	int rowEnd = kwR - kwPad;
 	int arrowKeys = 4;
 	int spaceEnd = rowEnd - (keyW * arrowKeys + keyG * arrowKeys + keyW + keyG);
 	int caKx = spaceEnd + keyG;
 
 	/* Closed Apple key: solid apple shape */
-	kindle_fb_rect(caKx + 13, ky + 10, 12, 14, 0x00);
-	kindle_fb_rect(caKx + 17, ky + 7, 4, 4, 0x00);
+	kindle_fb_rect(caKx + 15, ky + 12, 14, 16, 0x00);
+	kindle_fb_rect(caKx + 20, ky + 8, 4, 5, 0x00);
 }
 
 void
@@ -1144,11 +1261,14 @@ kindle_keyboard_draw(void)
 	/* Redraw the keyboard well background (keys sit on top) */
 	{
 		int FL = 4;
-		int KB_T = 690, KB_B = 1020;
-		int bdY = KB_T + 14;
-		int bdH = 44;
-		int kwL = FL + 50, kwR = FL + 658;
-		int kwT = bdY + bdH + 12, kwB = KB_B - 38;
+		int KB_B = 1020;
+		int kwBorder = 14;
+		int kwPad_l = 12;
+		int keyH_l = 42, keyG_l = 4;
+		int kwL = FL + kwBorder, kwR = 754 - kwBorder;
+		int kwB = KB_B - kwBorder;
+		int kwContentH = 5 * keyH_l + 4 * keyG_l + 2 * kwPad_l;
+		int kwT = kwB - kwContentH;
 		int kwW = kwR - kwL, kwH = kwB - kwT;
 
 		kindle_fb_rect(kwL, kwT, kwW, kwH, 105);
@@ -1167,7 +1287,10 @@ kindle_keyboard_draw(void)
 	int font_scale = 2;
 
 	for (int i = 0; i < count; i++) {
-		draw_button(&buttons[i], font_scale);
+		if (i == pressed_index && current_layout == pressed_layout)
+			draw_button_pressed(&buttons[i], font_scale);
+		else
+			draw_button(&buttons[i], font_scale);
 	}
 
 	/* Draw special key decorations for QWERTY layout */
@@ -1184,6 +1307,14 @@ kindle_keyboard_touch(int x, int y)
 	/* Ignore touches above keyboard area */
 	if (y < kb_top_y)
 		return KBTOUCH_NONE;
+
+	/* Check control buttons first (EXIT, DISK) */
+	if (x >= ctrl_exit_btn.x && x < ctrl_exit_btn.x + ctrl_exit_btn.w &&
+	    y >= ctrl_exit_btn.y && y < ctrl_exit_btn.y + ctrl_exit_btn.h)
+		return KBTOUCH_EXIT;
+	if (x >= ctrl_disk_btn.x && x < ctrl_disk_btn.x + ctrl_disk_btn.w &&
+	    y >= ctrl_disk_btn.y && y < ctrl_disk_btn.y + ctrl_disk_btn.h)
+		return KBTOUCH_DISK;
 
 	struct kb_button *buttons;
 	int count;
@@ -1204,6 +1335,10 @@ kindle_keyboard_touch(int x, int y)
 				kindle_keyboard_toggle();
 				return KBTOUCH_TOGGLE;
 			}
+			/* Mark this key as pressed for visual feedback */
+			pressed_index = i;
+			pressed_layout = current_layout;
+			kb_dirty = 1;
 			return b->keycode;
 		}
 	}
@@ -1240,4 +1375,26 @@ kindle_keyboard_get_screen_rect(int *x, int *y, int *w, int *h)
 	if (y) *y = monitor_screen_y;
 	if (w) *w = monitor_screen_w;
 	if (h) *h = monitor_screen_h;
+}
+
+void
+kindle_keyboard_clear_pressed(void)
+{
+	if (pressed_index >= 0) {
+		pressed_index = -1;
+		pressed_layout = -1;
+		kb_dirty = 1;
+	}
+}
+
+int
+kindle_keyboard_is_dirty(void)
+{
+	return kb_dirty;
+}
+
+int
+kindle_keyboard_has_pressed(void)
+{
+	return pressed_index >= 0;
 }

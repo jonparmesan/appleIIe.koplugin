@@ -19,6 +19,7 @@
 #define KBTOUCH_TOGGLE -1
 #define KBTOUCH_EXIT   -2
 #define KBTOUCH_MENU   -3
+#define KBTOUCH_DISK   -4
 
 /* Initialize keyboard. Call after kindle_fb_init().
  * fb_xres, fb_yres: screen dimensions for layout computation. */
@@ -48,3 +49,12 @@ int kindle_keyboard_get_top_y(void);
 /* Get the monitor screen rect (where the game should render).
  * Call after kindle_keyboard_draw() has been called at least once. */
 void kindle_keyboard_get_screen_rect(int *x, int *y, int *w, int *h);
+
+/* Clear the pressed-key highlight and mark keyboard dirty */
+void kindle_keyboard_clear_pressed(void);
+
+/* Returns 1 if keyboard needs redrawing */
+int kindle_keyboard_is_dirty(void);
+
+/* Returns 1 if a key is currently shown as pressed */
+int kindle_keyboard_has_pressed(void);

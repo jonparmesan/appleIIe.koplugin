@@ -220,6 +220,9 @@ kindle_touch_poll(void)
 						if (key == KBTOUCH_EXIT) {
 							result = TOUCH_EXIT_BTN;
 							last_hit_ms = now;
+						} else if (key == KBTOUCH_DISK) {
+							result = TOUCH_DISK;
+							last_hit_ms = now;
 						} else if (key == KBTOUCH_MENU) {
 							result = TOUCH_MENU;
 							last_hit_ms = now;
